@@ -1706,7 +1706,7 @@ local function LSSafeMotion(SafePoint, CDir, LH, Vel)
 end
 ---------------------------------------------------------------
 --过渡点运动
-local function TransMotion(CPoint, CDir, Vel)
+local function TransMotion(CPoint, CDir, Vel, ReturnAfterPlace)
     local SD = 1
     local ED = CPoint.Paras.TransNum
     --栈板过渡区域
@@ -1727,7 +1727,12 @@ local function TransMotion(CPoint, CDir, Vel)
     for i = SD, ED, CDir do
         SetVal("PalletTransStep", i)  -- 记录当前过渡点索引(用于中断恢复)
         if (type(CPoint.MotionPoint[i]) == "table") then
-            if (PalletObstacleFunc == 1) then
+            if (ReturnAfterPlace == true and CDir == Dir.Backward and i == CPoint.Paras.TransNum) then
+                -- 放料回程的第一个过渡点：关节运动，目标轴六使用取料上方点角度。
+                local ReturnPoint = DeepCopy(CPoint.MotionPoint[i])
+                ReturnPoint.joint[6] = CPoint.MotionPoint[PointType.PickOffset.Index.A].joint[6]
+                MovJ(ReturnPoint, { v = Vel, cp = 100 })
+            elseif (PalletObstacleFunc == 1) then
                 MovL(CPoint.MotionPoint[i], { v = Vel, cp = 100 }) --运动到层过渡点
             else
                 if (CPoint.Paras.Times > 1 and LabelFunction == true) then
@@ -1766,6 +1771,21 @@ end
 ---------------------------------------------------------------
 --待机位置运动
 local function StandbyMotion(PalletNumber, CPoint)
+    -- 下一组点位需要升降时，回程直接进入安全升降姿态，省去取料上方点。
+    -- 此处只移动机器人；升降柱仍由下一周期的 AdjustLiftingHeight 控制。
+    if (PalletLiftingFunction == true and PalletNumber.Mode == WorkType.Pallet
+            and PalletNumber.State.StateReady == true and CPoint.Paras.Mode == MotionType.Norm) then
+        local TQueue = (PalletNumber.Pallet == Left) and FQueue or SQueue
+        if not TQueue:IsEmpty() then
+            local NextPoint = TQueue:Peek()
+            if (NextPoint ~= nil and NextPoint.Paras.ErrIndex == 0
+                    and math.abs(NextPoint.Paras.LH - LiftingHeight) > 1) then
+                MovJ(LiftingPoint, { v = NLDVel, cp = 0 })
+                IsStandby = true
+                return
+            end
+        end
+    end
     if (PalletNumber.State.StateReady == false) and (LiftingHeight > 1) then
         MovJ(CPoint.Paras.Standby, { v = NLDVel, cp = 100 })
         AdjustLiftingHeight(Home)
@@ -2051,7 +2071,7 @@ local function PTPMotion(PalletNumber, CPoint)
             end
         end
         SetSafeMode(PalletNumber, CPoint, false)
-        TransMotion(CPoint, Dir.Backward, NLDVel)
+        TransMotion(CPoint, Dir.Backward, NLDVel, true)
         CPose = GetPose()
         StandbyMotion(PalletNumber, CPoint)
     else
