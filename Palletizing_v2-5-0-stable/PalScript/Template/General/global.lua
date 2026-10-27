@@ -227,6 +227,7 @@ Pallet = Idle                   --当前选择栈板，0：为第一栈板，1�
 WorkingSignalDir = 0            --当前工作信号方向，-1：左侧，0：空闲中，1：右侧
 WorkingMode = 0                 --工作模式 0：单传送带码垛，1：双传送带单侧码垛，2：双传送带交替码垛，3：演示模式
 RemoteMode = 0                  --远程模式 0：非远程模式，1：远程模式
+RemoteResetCoilID = 4090        --远程启动清板请求：线圈1=待复位，完成后脚本写0
 AgingMode = 0                   --老化模式 0:默认模式，1：老化模式
 PalletName = "Pallet"           --配方名称
 SignalReady = false             --信号选择状态标志位
@@ -1872,7 +1873,7 @@ end
 --Modbus相关命令
 ---------------------------------------------------------------
 --创建Modbus连接
-function InitModbus()
+function InitModbus(DeferReady)
     -- if SimulateMode == 1 then
     --     Communication.Controller.Modbus.LinkState = true
     --     return
@@ -1884,7 +1885,7 @@ function InitModbus()
     if Err == 0 then
         LogInfo("Modbus connection successful!")
         ClearError()
-        Communication.Controller.Modbus.LinkState = true
+        Communication.Controller.Modbus.LinkState = (DeferReady ~= true)
     else
         while true do
             Communication.Controller.Modbus.LinkState = false
@@ -1961,6 +1962,63 @@ function WriteLSNum(PalletNumber)
         SetOutputInt(BusRegisterID.RightPalletLayerSheetCount, SecondPallet.LayerSheet.ReLSNum)
         SetVal("PalletPartNumA", FirstPallet.LayerSheet.ReLSNum)
         SetVal("PalletPartNumB", SecondPallet.LayerSheet.ReLSNum)
+    end
+end
+---------------------------------------------------------------
+--初始化工作数据
+function InitWorkingData(PalletNumber)
+    PalletNumber.ProcessNum.TotalBoxNum = GetBoxCnt(PalletName, PalletNumber.Pallet)
+    if PalletNumber.Mode == WorkType.Pallet then
+        PalletNumber.ProcessNum.BoxCount = 0 --托盘箱体计数
+        PalletNumber.PalletNum.NextBoxCount = 1
+        PalletNumber.PalletNum.LayerBoxNum = GetOddBoxCnt(PalletName, PalletNumber.Pallet, 1)
+        PalletNumber.PalletNum.LayerCount = 1                                                  --托盘层数计数
+        PalletNumber.PalletNum.RemainBoxNum = GetOddBoxCnt(PalletName, PalletNumber.Pallet, 1) --托盘不满一层箱体的数量
+        PalletNumber.ProcessNum.InitBoxCount = 0                                               --栈板料箱计数置位
+        PalletNumber.PalletNum.AddBoxCount = 0
+        PalletNumber.ProcessNum.RemainingAddBoxCount = 0
+        if (SimulateMode == 1) or (AgingMode == 1) then
+            if PalletNumber.State.Done then
+                if (StateMachine == FSMType.SLR or StateMachine == FSMType.DLR) then
+                    SecondPallet.State.SReset = true
+                end
+                if (SimulateMode == 1) then
+                    PublishClearAction(PalletNumber.Pallet)
+                    PublishClearAction(PalletNumber.Pallet)
+                    PublishClearAction(PalletNumber.Pallet)
+                end
+            end
+        end
+
+    elseif PalletNumber.Mode == WorkType.Depallet then
+        if SimulateMode == 1 then
+            SimulateProcess.Statistic.FirstArrived = 1
+        end
+        PalletNumber.ProcessNum.BoxCount = PalletNumber.ProcessNum.TotalBoxNum --托盘箱体计数
+        PalletNumber.PalletNum.NextBoxCount = PalletNumber.ProcessNum.TotalBoxNum
+        PalletNumber.PalletNum.LayerBoxNum = PalletNumber.ProcessNum.TotalBoxNum
+        PalletNumber.PalletNum.LayerCount = PalletNumber.Layer
+        PalletNumber.PalletNum.RemainBoxNum = GetOddBoxCnt(PalletName, PalletNumber.Pallet, PalletNumber.Layer) --托盘不满一层箱体的数量                                  --托盘不满一层箱体的数量
+        PalletNumber.ProcessNum.InitBoxCount = PalletNumber.ProcessNum.TotalBoxNum
+        local CIndex = 0
+        local CNum = 0
+        CIndex, CNum = GetBoxCnt(PalletName, PalletNumber.Pallet)
+
+        PalletNumber.PalletNum.AddBoxCount = CNum - CIndex
+        PalletNumber.ProcessNum.RemainingAddBoxCount = PalletNumber.PalletNum.AddBoxCount
+        if SimulateMode == 1 then
+            if PalletNumber.State.Done then
+                if (StateMachine == FSMType.SLR or StateMachine == FSMType.DLR) then
+                    SecondPallet.State.SReset = true
+                end
+                PublishFillAction(PalletNumber.Pallet)
+                PublishFillAction(PalletNumber.Pallet)
+                PublishFillAction(PalletNumber.Pallet)
+            end
+        end
+    else
+        LogError("Pallet Mode: %s", PalletNumber.Mode)
+        Alarm("Pallet Mode is wrong!", ErrorMessage.Type.WorkingDataErr)
     end
 end
 ---------------------------------------------------------------
@@ -2125,6 +2183,112 @@ function CommitPalletNum(PalletNumber)
     PalletNumber.PalletNum.NextBoxCount = PalletNumber.PalletNum.NextBoxCount - PalletNumber.PalletNum.AddBoxCount
 end
 ---------------------------------------------------------------
+--启动清板：复用换板初始化，仅重置栈板/隔板进度，不修改产能、时间和任务。
+function ResetPalletProgress(PalletNumber)
+    PalletNumber.State.Done = false
+    PalletNumber.State.Init = false
+    PalletNumber.State.FReset = false
+    PalletNumber.State.SReset = false
+    PalletNumber.State.InPlaceOK = false
+    PalletNumber.LayerSheet.Place = 0
+    PalletNumber.LayerSheet.Last = false
+    PalletNumber.ProcessNum.PalletBoxCount = 0
+    if PalletNumber.StateValue.Enable == 1 then
+        PalletNumber.Layer = GetLayerCnt(PalletName, PalletNumber.Pallet)
+        InitWorkingData(PalletNumber)
+    else
+        -- 未创建侧可能没有垛型数据，不查询其层数/箱数或任何传感器。
+        PalletNumber.PalletNum = {
+            LayerCount = 0, RemainBoxNum = 0, LayerBoxNum = 0,
+            AddBoxCount = 0, NextBoxCount = 1
+        }
+        PalletNumber.ProcessNum.BoxCount = 0
+        PalletNumber.ProcessNum.InitBoxCount = 0
+        PalletNumber.ProcessNum.RemainingAddBoxCount = 0
+    end
+    PalletNumber.LayerSheet.ReLSNum = PalletNumber.Mode == WorkType.Pallet
+        and PalletNumber.ProcessNum.LayerSheetNum or 0
+    local IsLeft = PalletNumber.Pallet == Left
+    SetVal(IsLeft and "PalletPartPlaceA" or "PalletPartPlaceB", 0)
+    SetVal(IsLeft and "LRSignal" or "RRSignal", false)
+    SetVal(IsLeft and "LButton" or "RButton", false)
+    CommitPalletNum(PalletNumber)
+    -- 逐项写入并回读；通信失败不能当作复位成功而清除请求。
+    local Values = {
+        Layer = PalletNumber.PalletNum.LayerCount,
+        RemainBoxNum = PalletNumber.PalletNum.RemainBoxNum,
+        LayerBoxNum = PalletNumber.PalletNum.LayerBoxNum,
+        AddBoxCount = PalletNumber.PalletNum.AddBoxCount,
+        NextBoxCount = PalletNumber.PalletNum.NextBoxCount + PalletNumber.PalletNum.AddBoxCount,
+        ReLSNum = PalletNumber.LayerSheet.ReLSNum
+    }
+    -- BoxNum 的复位值由模式确定，不接受旧寄存器值。
+    Values.BoxNum = PalletNumber.Mode == WorkType.Depallet
+        and PalletNumber.StateValue.Enable == 1 and PalletNumber.PalletNum.RemainBoxNum or 0
+    if WorkingMode == ModeType.Exh then
+        -- 展会循环可能已交换两侧角色；复位进度必须与工程初始角色一致。
+        Values.PalletMode = PalletNumber.Mode
+        SetVal(IsLeft and "PalletModeA" or "PalletModeB", PalletNumber.Mode)
+        if IsLeft then
+            Values.LastFinishDir = 0
+            Values.PalletDir = PalletNumber.Mode == WorkType.Depallet and Left or Right
+        end
+    end
+    for Key, Value in pairs(Values) do
+        WriteRobotModbus(Value, PalletNumber.RegisterID[Key])
+        local Buffer = GetHoldRegs(Communication.Controller.Modbus.Id,
+            PalletNumber.RegisterID[Key], 1, "U16")
+        if Buffer == nil or Buffer[1] ~= Value then
+            return false
+        end
+    end
+    SetOutputInt(IsLeft and BusRegisterID.LeftPalletLayerSheetCount
+        or BusRegisterID.RightPalletLayerSheetCount, PalletNumber.LayerSheet.ReLSNum)
+    SetOutputInt(IsLeft and BusRegisterID.LeftPalletCurrentLayerBoxCount
+        or BusRegisterID.RightPalletCurrentLayerBoxCount, Values.BoxNum)
+    return true
+end
+
+function CheckRemoteResetRequest()
+    if RemoteMode ~= 1 then
+        return
+    end
+    local Request = nil
+    while Request == nil do
+        local Buffer = GetCoils(Communication.Controller.Modbus.Id, RemoteResetCoilID, 1)
+        if Buffer ~= nil and (Buffer[1] == 0 or Buffer[1] == 1) then
+            Request = Buffer[1]
+        else
+            Alarm("Read remote reset coil failed!", ErrorMessage.Type.LinkErr)
+            Wait(50)
+        end
+    end
+    if Request == 0 then
+        return
+    end
+    LogInfo("Remote reset requested on coil %s", RemoteResetCoilID)
+    while true do
+        local LeftOK = ResetPalletProgress(FirstPallet)
+        local RightOK = ResetPalletProgress(SecondPallet)
+        if LeftOK and RightOK then
+            break
+        end
+        Alarm("Reset pallet progress failed! Request retained.", ErrorMessage.Type.LinkErr)
+        Wait(50)
+    end
+    -- 写线圈接口不依赖返回值，以回读为准；成功前不启动工作线程。
+    while true do
+        SetCoils(Communication.Controller.Modbus.Id, RemoteResetCoilID, 1, { 0 })
+        local Buffer = GetCoils(Communication.Controller.Modbus.Id, RemoteResetCoilID, 1)
+        if Buffer ~= nil and Buffer[1] == 0 then
+            break
+        end
+        Alarm("Clear remote reset coil failed!", ErrorMessage.Type.LinkErr)
+        Wait(50)
+    end
+    LogInfo("Remote pallet and layer sheet progress reset completed!")
+end
+---------------------------------------------------------------
 --读取产能数据
 function ReadProductionData()
     if StorageMode == 1 then
@@ -2191,7 +2355,13 @@ function GetEnableStatus()
         FirstPallet.StateValue.Enable = ReadRobotModbus(FirstPallet.RegisterID.PalletEnable)
         SecondPallet.StateValue.Enable = ReadRobotModbus(SecondPallet.RegisterID.PalletEnable)
     else
-        if (MultPalletFunction == true) then
+        -- 优先使用创建工程时写入的左右栈板配置，避免多栈板标志残留
+        -- 导致单栈板工程在远程启动时启用异侧。旧工程缺少配置时保留原逻辑。
+        if (type(FirstPallet.State.Enable) == "boolean")
+            and (type(SecondPallet.State.Enable) == "boolean") then
+            FirstPallet.StateValue.Enable = FirstPallet.State.Enable and 1 or 0
+            SecondPallet.StateValue.Enable = SecondPallet.State.Enable and 1 or 0
+        elseif (MultPalletFunction == true) then
             FirstPallet.StateValue.Enable = 1
             SecondPallet.StateValue.Enable = 1
         else
@@ -2267,6 +2437,11 @@ end
 ---------------------------------------------------------------
 --得到工作状态	
 function GetPalletStatus(PalletNumber)
+    -- 未启用侧不读取栈板到位、确认按钮或隔板传感器。
+    if (PalletNumber.StateValue.Enable ~= 1) then
+        PalletNumber.State.Replace = false
+        return
+    end
     if SimulateMode == 1 then
         PalletNumber.State.Replace = true
         return

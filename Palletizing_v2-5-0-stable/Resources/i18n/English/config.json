@@ -1,3 +1,3 @@
 {
-  "tr_dobot_description_palletizing": "Palletizing Plugin"
+  "tr_dobot_description_palletizing": "Palletizing plugin with remote start, Modbus progress reset, and independent single-pallet detection."
 }

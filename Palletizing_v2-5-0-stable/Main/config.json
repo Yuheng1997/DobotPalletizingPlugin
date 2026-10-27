@@ -5,7 +5,7 @@
   "scriptVersion": "2-5-0-beta6-0807",
   "hotkey": true,
   "applicationDisplayed": {
-    "applicationTitle": "Palletizing",
+    "applicationTitle": "Palletizing_remote_start",
     "applicationImage": "pallet.svg"
   },
   "mqtt": {

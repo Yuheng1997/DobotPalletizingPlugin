@@ -2456,8 +2456,11 @@ end
 --初始化，复位信号、复位程序数据
 local function InitPallet()
     InitStorageMode()
-    InitModbus()
+    InitModbus(true)
+    GetEnableStatus()
+    CheckRemoteResetRequest()
     InitFSM()
+    Communication.Controller.Modbus.LinkState = true
     InitPeripheral()
     InitRobot()
 end

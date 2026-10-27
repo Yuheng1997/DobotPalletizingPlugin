@@ -1,3 +1,3 @@
 {
-  "tr_dobot_description_palletizing": "더미 쌓기 플러그인"
+  "tr_dobot_description_palletizing": "원격 시작, Modbus 진행 상태 초기화 및 단일 팔레트 독립 감지를 지원하는 팔레타이징 플러그인."
 }
